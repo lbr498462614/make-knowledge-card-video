@@ -296,7 +296,7 @@ def main():
     series = os.path.basename(proj).replace("知识卡片-", "")
     work = os.path.abspath(a.work) if a.work else os.path.join(
         os.path.dirname(proj), "_work", os.path.basename(proj), "video")
-    for d in ("frames", "ass", "seg", "chk"):
+    for d in ("frames", "ass", "seg", "chi"):
         os.makedirs(os.path.join(work, d), exist_ok=True)
 
     # 词时间轴目录：显式 --tts-dir → <parent>/_work/<项目名>/tts → <项目>/_work/tts
