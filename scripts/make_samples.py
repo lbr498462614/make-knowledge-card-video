@@ -164,7 +164,7 @@ def make_sheet(items, out_path, cell_w=960, cap_h=44):
     return out_path
 
 
-# ----------------------------------------------------------------- 主流程
+# ---------------------------------------------------------------- 主流程
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("project", help="知识卡片-XXX 文件夹")
