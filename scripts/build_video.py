@@ -105,7 +105,7 @@ def align_words(sents, words):
         t1 = last_end if last_end is not None else t0
         res.append((s, t0, t1))
     if wi < n:
-        print(f"    注意：还有 {n - wi} 个词未对齐（文案/���边界可能不一致）")
+        print(f"    注意：还有 {n - wi} 个词未对齐（文案/词边界可能不一致）")
     return res
 
 
@@ -179,6 +179,33 @@ def build_segment(frame, mp3, ass_path, fonts_dir, seg_out, seg_dur, cwd):
     vf = f"ass={rel(ass_path, cwd)}:fontsdir={rel(fonts_dir, cwd)}"
     cmd = [FF, "-y", "-hide_banner", "-loglevel", "error",
            "-loop", "1", "-framerate", "30", "-i", frame,
+           "-i", mp3,
+           "-vf", vf, "-af", "apad",
+           "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+           "-pix_fmt", "yuv420p", "-r", "30",
+           "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+           "-t", f"{seg_dur:.2f}", seg_out]
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                       encoding="utf-8", errors="ignore")
+    if r.returncode != 0:
+        return False, r.stderr[-600:]
+    return True, ""
+
+
+def build_segment_seq(frame_list, mp3, ass_path, fonts_dir, seg_out, seg_dur, cwd):
+    """互动模式分段：frame_list = [(png, start_sec), ...]，末帧持续到 seg_dur。
+    用 concat demuxer 串图（每张 duration = 下一张 start − 本张 start），再 fps=30 → ass → 配音。"""
+    lst = os.path.splitext(seg_out)[0] + "_frames.txt"
+    n = len(frame_list)
+    with open(lst, "w", encoding="utf-8") as f:
+        for i, (fp, st) in enumerate(frame_list):
+            end = frame_list[i + 1][1] if i + 1 < n else seg_dur
+            f.write(f"file '{fp.replace(os.sep, '/')}'\n")
+            f.write(f"duration {max(0.04, end - st):.3f}\n")
+        f.write(f"file '{frame_list[-1][0].replace(os.sep, '/')}'\n")  # 重复末帧：最后一段 duration 才生效
+    vf = f"fps=30,ass={rel(ass_path, cwd)}:fontsdir={rel(fonts_dir, cwd)}"
+    cmd = [FF, "-y", "-hide_banner", "-loglevel", "error",
+           "-f", "concat", "-safe", "0", "-i", lst,
            "-i", mp3,
            "-vf", vf, "-af", "apad",
            "-c:v", "libx264", "-preset", "medium", "-crf", "20",
@@ -272,6 +299,36 @@ def check_video(video, layout_no, cards_manifest, total_expected, frame_dir):
                         bad.append(f'{c["key"]} t={t:.1f} ink x {xs.min()}~{xs.max()} y {ys.min()}~{ys.max()} cy {cy} dark {dark}')
             ok_sub = ok_sub and good
     rows.append(("字幕可见性（每卡 2 个时点抽帧）", ok_sub, "全部命中" if ok_sub else "; ".join(bad[:4])))
+
+    # E6b 互动高亮核验（仅互动模式）：焦点框内=基础帧（几乎不变）、框外显著压暗、框缘有金线
+    fc_list = [c for c in cards_manifest if c.get("focus")]
+    if fc_list:
+        ok_f, bad_f = True, []
+        for c in fc_list:
+            fc = c["focus"]
+            png = os.path.join(frame_dir, f'focus_{c["key"]}.png')
+            extract_frame(video, c["offset"] + fc["t"], png)
+            fimg = np.asarray(Image.open(png).convert("RGB")).astype(float)
+            bimg = np.asarray(Image.open(fc["frame"]).convert("RGB")).astype(float)
+            x0, y0, x1, y1 = fc["card_box"]
+            bx0, by0, bx1, by1 = fc["box"]
+            d_in = float(np.abs(fimg[by0 + 14:by1 - 14, bx0 + 14:bx1 - 14]
+                               - bimg[by0 + 14:by1 - 14, bx0 + 14:bx1 - 14]).mean())
+            mask = np.zeros(fimg.shape[:2], bool)
+            mask[y0:y1, x0:x1] = True
+            mask[by0 - 10:by1 + 10, bx0 - 10:bx1 + 10] = False
+            ratio = float(fimg[mask].mean() / max(1e-6, bimg[mask].mean()))
+            ring = np.zeros(fimg.shape[:2], bool)
+            ring[by0 - 6:by1 + 6, bx0 - 6:bx1 + 6] = True
+            ring[by0 + 8:by1 - 8, bx0 + 8:bx1 - 8] = False
+            gold = int(((fimg[..., 0] > 150) & (fimg[..., 1] > 120) &
+                        (fimg[..., 0] - fimg[..., 2] > 50) & ring).sum())
+            good = d_in < 8.0 and ratio < 0.80 and gold > 300
+            if not good:
+                bad_f.append(f'{c["key"]} 框内差={d_in:.1f} 框外亮度比={ratio:.2f} 金线={gold}px')
+            ok_f = ok_f and good
+        rows.append(("互动高亮：焦点框金线 + 非焦点压暗（每卡 1 个时点）", ok_f,
+                     f"{len(fc_list)} 张卡全部命中" if ok_f else "; ".join(bad_f[:4])))
     # 黑帧检查
     png = os.path.join(frame_dir, "mid.png")
     extract_frame(video, total_expected / 2, png)
@@ -290,6 +347,9 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--font", default="")
     ap.add_argument("--no-norm", action="store_true")
+    ap.add_argument("--focus", choices=["auto", "off"], default="auto",
+                    help="互动模式（布局二逐句点亮）：auto=有 regions.json 就开，off=关")
+    ap.add_argument("--regions", default="", help="regions.json 路径（默认搜 _work/<系列>/regions.json）")
     a = ap.parse_args()
 
     proj = os.path.abspath(a.proj)
@@ -308,6 +368,18 @@ def main():
         sys.exit("找不到词时间轴 json 目录（先跑 tts_gen.py，或用 --tts-dir 指定）")
 
     font_path = L.resolve_font(a.font or None)
+    # 互动模式：regions.json（build_regions.py 产物：模块包围盒 + 句→模块 map）
+    regions, regions_path = None, ""
+    if a.focus != "off":
+        cands = [os.path.abspath(a.regions)] if a.regions else []
+        cands += [os.path.join(os.path.dirname(proj), "_work", os.path.basename(proj), "regions.json"),
+                  os.path.join(proj, "_work", "regions.json")]
+        regions_path = next((c for c in cands if c and os.path.exists(c)), "")
+        if regions_path:
+            regions = json.load(open(regions_path, encoding="utf-8"))
+    focus_on = bool(regions) and a.layout == 2
+    if regions_path:
+        print(f"互动模式：{os.path.basename(regions_path)}（{'开' if focus_on else '布局一不用，关'}）")
     fonts_dir = os.path.join(work, "fonts")
     os.makedirs(fonts_dir, exist_ok=True)
     fname = os.path.basename(font_path)
@@ -355,15 +427,51 @@ def main():
         ass_path = os.path.join(work, "ass", f"{key}.ass")
         open(ass_path, "w", encoding="utf-8").write(ass_txt)
 
+        # E1b 互动模式：逐句焦点帧（布局二 + regions.json：句序 → 模块序号 → 金线高亮帧）
+        frame_seq, focus_check = None, None
+        if focus_on and key in regions and regions[key].get("regions"):
+            rgs = regions[key]["regions"]
+            mp = regions[key].get("map") or []
+            cache, seq = {}, []
+            for i in range(len(timed)):
+                ri = mp[i] if i < len(mp) else None
+                if not (isinstance(ri, int) and 0 <= ri < len(rgs)):
+                    ri = None
+                if ri not in cache:
+                    if ri is None:
+                        cache[ri] = frame
+                    else:
+                        fb = L.region_to_frame(_d["card_box"], rgs[ri]["box"])
+                        fimg, _fd = L.apply_focus(img.copy(), _d["card_box"], fb)
+                        fp = os.path.join(work, "frames", f"{key}_f{ri}.png")
+                        fimg.save(fp)
+                        cache[ri] = fp
+                seq.append((cache[ri], ri))
+            starts = [0.0] + [t[1] for t in timed[1:]]
+            for i in range(1, len(starts)):
+                starts[i] = max(starts[i], starts[i - 1] + 0.05)
+            frame_seq = [(seq[i][0], starts[i]) for i in range(len(timed))]
+            cand = [i for i, (_p, r) in enumerate(seq) if r is not None]
+            if cand:
+                ci = cand[len(cand) // 2]
+                t_chk = (starts[ci] + (starts[ci + 1] if ci + 1 < len(starts) else dur)) / 2
+                focus_check = dict(i=ci, region=seq[ci][1], t=round(t_chk, 2),
+                                   box=L.region_to_frame(_d["card_box"], rgs[seq[ci][1]]["box"]),
+                                   card_box=list(_d["card_box"]), frame=frame)
+
         # E3 分段
         seg = os.path.join(work, "seg", f"{key}.mp4")
-        ok, err = build_segment(frame, mp3, ass_path, fonts_dir, seg, dur, cwd)
+        if frame_seq:
+            ok, err = build_segment_seq(frame_seq, mp3, ass_path, fonts_dir, seg, dur, cwd)
+        else:
+            ok, err = build_segment(frame, mp3, ass_path, fonts_dir, seg, dur, cwd)
         if not ok:
             sys.exit(f"分段失败 {key}: {err}")
         segs.append(seg)
         manifest_all.append(dict(key=key, name=base.split("-", 1)[-1], offset=total,
-                                 seg_dur=round(dur, 2), manifest=man))
-        print(f"  段长 {dur:.2f}s（音频 {adur:.2f}s + 缓冲 {SEG_BUFFER}）| 句 {len(timed)} | 事件 {len(man)}")
+                                 seg_dur=round(dur, 2), manifest=man, focus=focus_check))
+        fn = f" | 焦点帧 {len(cache)} 张/{len(timed)} 句" if frame_seq else ""
+        print(f"  段长 {dur:.2f}s（音频 {adur:.2f}s + 缓冲 {SEG_BUFFER}）| 句 {len(timed)} | 事件 {len(man)}{fn}")
         total += dur
 
     # E4 concat
@@ -403,7 +511,7 @@ def main():
                                  os.path.join(work, "chk"))
     print("\n=== E6 核验 ===")
     for name, ok, note in rows:
-        print(f"[{'OK if ok else 'FAIL'}] {name}{�: {note}")
+        print(f"[{'OK' if ok else 'FAIL'}] {name}{('：' + note) if note else ''}")
     json.dump(dict(out=final, layout=a.layout, total=round(total, 2), cards=manifest_all,
                    checks=[dict(item=n, ok=o, note=s) for n, o, s in rows]),
               open(os.path.join(work, "manifest.json"), "w", encoding="utf-8"),
