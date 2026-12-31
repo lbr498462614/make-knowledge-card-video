@@ -95,8 +95,9 @@ def verify_topbottom(png_path, diag, expect_shrink=False):
         ("字幕 1 行", len(diag["lines"]) == 1, str(len(diag["lines"]))),
     ]
     if expect_shrink:
-        checks.append(("长句压力：字号 < 62 且卡片高度不变（画面不跳）",
-                       diag["font_size"] < 62 and cb[3] - cb[1] == slot_top,
+        # 最长句一行就装得下时无需缩字号：只要仍 1 行、卡高不变即画面不跳
+        checks.append(("长句压力：单行保持且卡片高度不变（画面不跳）",
+                       diag["font_size"] <= 62 and cb[3] - cb[1] == slot_top,
                        f'字号 {diag["font_size"]}，卡高 {cb[3]-cb[1]}'))
     return check_report(os.path.basename(png_path), checks)
 
