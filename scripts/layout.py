@@ -103,9 +103,9 @@ def font_at(size, font_path=None):
 
 # ---------------------------------------------------------------- 通用几何
 def contain(im, mw, mh):
-    """等比缩放塞进 mw×mh，不裁切"""
+    """等比缩放塞进 mw×mh，不裁切（round 避免浮点截断差 1px）"""
     r = min(mw / im.width, mh / im.height)
-    return im.resize((max(1, int(im.width * r)), max(1, int(im.height * r))), Image.LANCZOS)
+    return im.resize((max(1, round(im.width * r)), max(1, round(im.height * r))), Image.LANCZOS)
 
 
 def blur_bg(card_path, blur=72, dark=0.48):
@@ -463,4 +463,67 @@ def render_leftright(card_path, subtitle=None, font_path=None):
                 feather=L2_FEATHER,
                 card_margins=dict(top=cy - ry0, bottom=ry1 - (cy + card.height),
                                   left=cx - rx0, right=rx1 - (cx + card.width)))
+    return canvas, diag
+
+# ---------------------------------------------------------------- 互动模式：焦点高亮（布局二）
+# 逐句点亮：字幕讲到哪，卡片上对应的模块框就亮起来，其余模块压暗降饱和。
+# 模块框来自 regions.json（build_regions.py 从卡片 HTML 导出的归一化坐标 0~1）。
+FOCUS_DIM = 0.62            # 非焦点区亮度系数（1 = 不变）
+FOCUS_DESAT = 0.55          # 非焦点区饱和度系数（1 = 不变）
+FOCUS_PAD = 10              # 焦点框外扩（画面像素，1920×1080 坐标系）
+FOCUS_LINE = 4              # 金线粗细
+FOCUS_RADIUS = 14           # 圆角
+FOCUS_COLOR = (232, 197, 106)   # 金 #e8c56a
+FOCUS_GLOW = 16             # 柔光模糊半径
+FOCUS_FEATHER = 12          # 压暗区外圈羽化（过渡更软）
+
+
+def region_to_frame(card_box, box_norm, pad=FOCUS_PAD):
+    """归一化模块框 → 画面坐标焦点框（外扩 pad，裁在卡片框内）"""
+    x0, y0, x1, y1 = card_box
+    cw, ch = x1 - x0, y1 - y0
+    return [max(x0, round(x0 + box_norm[0] * cw) - pad),
+            max(y0, round(y0 + box_norm[1] * ch) - pad),
+            min(x1, round(x0 + box_norm[2] * cw) + pad),
+            min(y1, round(y0 + box_norm[3] * ch) + pad)]
+
+
+def apply_focus(canvas, card_box, focus_box):
+    """已贴好卡片的画布上叠「焦点高亮」：焦点外压暗降饱和 + 焦点金线柔光。
+    focus_box=None → 原样返回（整卡无焦点）。返回 (image, diag)。"""
+    if not focus_box:
+        return canvas, dict(focus=None)
+    x0, y0, x1, y1 = card_box
+    card = canvas.crop((x0, y0, x1, y1)).convert("RGB")
+    w, h = card.size
+    arr = np.asarray(card).astype(np.float32)
+
+    fx0, fy0, fx1, fy1 = focus_box[0] - x0, focus_box[1] - y0, focus_box[2] - x0, focus_box[3] - y0
+    mask = np.ones((h, w), np.float32)
+    mask[max(0, fy0):fy1, max(0, fx0):fx1] = 0.0
+    m_img = Image.fromarray((mask * 255).astype(np.uint8), "L").filter(
+        ImageFilter.GaussianBlur(FOCUS_FEATHER))
+    m = np.asarray(m_img).astype(np.float32) / 255.0
+
+    lum = arr.mean(axis=2, keepdims=True)
+    desat = lum + (arr - lum) * FOCUS_DESAT
+    dim = desat * FOCUS_DIM
+    out = arr * (1 - m[..., None]) + dim * m[..., None]
+    canvas.paste(Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB"), (x0, y0))
+
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle(focus_box, radius=FOCUS_RADIUS,
+                                            outline=FOCUS_COLOR + (255,), width=FOCUS_LINE)
+    glow = layer.filter(ImageFilter.GaussianBlur(FOCUS_GLOW))
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), glow).convert("RGB")
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), layer).convert("RGB")
+    return canvas, dict(focus=list(focus_box))
+
+
+def render_leftright_focus(card_path, focus_box=None, font_path=None):
+    """布局二静帧 + 焦点高亮（互动模式逐句帧用）：白底 + 右半羽化卡片 + 焦点高亮。"""
+    canvas, diag = render_leftright(card_path, None, font_path)
+    if focus_box:
+        canvas, fd = apply_focus(canvas, diag["card_box"], focus_box)
+        diag.update(fd)
     return canvas, diag
