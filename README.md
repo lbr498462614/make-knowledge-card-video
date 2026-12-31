@@ -1,6 +1,6 @@
 # make-knowledge-card-video · 知识卡片配音成片
 
-> 版本 1.0.0 ｜ Loomy 技能 ｜ 把「知识卡片-系列」里的卡片图，逐张配语音说明 + 烧录字幕，合成一条 16:9 知识讲解视频
+> 版本 1.1.0 ｜ Loomy 技能 ｜ 把「知识卡片-系列」里的卡片图，逐张配语音说明 + 烧录字幕，合成一条 16:9 知识讲解视频
 
 ## 一、这是什么
 
@@ -14,6 +14,7 @@
 能力要点：
 
 - 两套版式可选：**布局一**（卡片字幕上下）／**布局二**（卡片字幕左右 · 5 句滚动窗口）
+- 布局二还支持 **互动模式**（逐句点亮）：字幕讲到哪，卡片上对应模块就金线高亮、其余压暗（见下）
 - 默认配音 **03 云扬**（`zh-CN-YunyangNeural`）· 语速 +4%
 - 全流程 6 步，**每一步停下等你确认**再往下走
 
@@ -38,6 +39,7 @@ make-knowledge-card-video/
     ├── layout.py        ← 唯一版式来源（两套布局，样张/成片同源）
     ├── make_samples.py  ← 版式样张 + 程序化核验
     ├── build_video.py   ← 合成成片 + 核验
+    ├── build_regions.py ← 互动模式：导出卡片 HTML 模块坐标 → regions.json
     └── update_index.py  ← 生成/更新 目录索引.md
 ```
 
@@ -100,10 +102,25 @@ python make-knowledge-card-video/scripts/update_index.py 知识卡片-XXX --layo
 | `check_copy.py` | `--max-sent 26` 单句上限 · `--min 140 --max 220` 字数 · `--rate 4.4` 预估语速 |
 | `tts_gen.py` | `--voice` `--rate` `--only 01` 单张重录 · `--no-concat` 不出连播 · `--work` |
 | `make_samples.py` | `--layout 1\|2` · `--out` 输出目录 · `--font` |
-| `build_video.py` | `--layout 1\|2` · `--work` · `--tts-dir` · `--out` · `--font` |
+| `build_video.py` | `--layout 1\|2` · `--work` · `--tts-dir` · `--out` · `--font` · `--focus auto\|off`（互动模式）· `--regions` |
+| `build_regions.py` | `<cards-XXX>` · `--out` · `--map`（互动模式：模块坐标 + 句→模块映射） |
 | `update_index.py` | `--layout 1\|2` · `--work` · `--out` |
 
 ## 六、两套版式
+
+### 互动模式（布局二 · 逐句点亮）
+
+字幕讲到「≥ 1 亿」时，卡片上「≥ 1 亿」那个模块框就亮起来（金色圆角描边 + 柔光），其余模块压暗降饱和；下一句换到「上百亿」，高亮也跟着换。
+
+三步开启（`build_video.py` 自动检测，有 regions.json 就开）：
+
+1. `python scripts/build_regions.py cards-XXX`（用 playwright 打开卡片 HTML，导出 `.chip/.metric/.panel/.final` 模块包围盒）
+2. 写 `_work/知识卡片-XXX/focus_map.json`：每张卡一个数组，按句序给模块序号（`null` = 整卡无焦点）
+3. `python scripts/build_video.py 知识卡片-XXX --layout 2`
+
+没 regions.json 时行为与旧版完全一致。详细规则见 `SKILL.md` 模块 E-i。
+
+### 两套版式对比
 
 | | 布局一 · 卡片字幕上下 | 布局二 · 卡片字幕左右 |
 |---|---|---|
