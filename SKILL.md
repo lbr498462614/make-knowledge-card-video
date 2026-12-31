@@ -1,7 +1,7 @@
 ---
 name: make-knowledge-card-video
-version: 1.0.0
-description: 把「知识卡片-XXX」文件夹里的卡片图片逐张配语音说明、烧录字幕并合成一条完整知识讲解视频时使用，按分步确认流程推进（每步停下等用户确认）。含两套 16:9 1920×1080 版式布局（卡片字幕上下 / 卡片字幕左右）、配音文案写法与字数自检、专用配音（03 云扬）、字幕与渲染易错点。用于“给知识卡片配语音做视频”“知识卡片视频”“卡片逐个配音合成完整视频”等请求；不用于单张图片处理、纯文案改写或发布到平台。
+version: 1.1.0
+description: 把「知识卡片-XXX」文件夹里的卡片图片逐张配语音说明、烧录字幕并合成一条完整知识讲解视频时使用，按分步确认流程推进（每步停下等用户确认）。含两套 16:9 1920×1080 版式布局（卡片字幕上下 / 卡片字幕左右）、配音文案写法与字数自检、专用配音（03 云扬）、字幕与渲染易错点、以及布局二的「互动模式」（字幕讲到哪，卡片对应模块金线高亮、其余压暗）。用于“给知识卡片配语音做视频”“知识卡片视频”“卡片逐个配音合成完整视频”等请求；不用于单张图片处理、纯文案改写或发布到平台。
 ---
 
 # 知识卡片配音成片（分步确认）
@@ -9,6 +9,7 @@ description: 把「知识卡片-XXX」文件夹里的卡片图片逐张配语音
 ## 运行环境（首次使用先装）
 
 - Python 3.9+，依赖：`pip install edge-tts imageio-ffmpeg pillow numpy jieba`（ffmpeg 由 imageio-ffmpeg 自带，不用另装）
+- 互动模式（可选）：`pip install playwright && python -m playwright install chromium`（只用来从卡片 HTML 导出模块坐标 regions.json）
 - 中文字体：默认用系统「微软雅黑粗体」（Windows 自带）；没有就用 `--font <粗体字体路径>` 或环境变量 `KNOWLEDGE_CARD_FONT` 指定（需支持中文的粗体 .ttf/.ttc/.otf）
 - 配音需要联网（edge-tts 在线合成）
 
@@ -176,11 +177,33 @@ description: 把「知识卡片-XXX」文件夹里的卡片图片逐张配语音
    - 布局一：字幕槽内白字像素 > 500（用 min 通道 ≥ 200；yuv420p 后白字约 237 不是 255）
    - 布局二：左半墨迹（luma<245） x 96~941、y 108~972，墨迹块中心 y 540±8，当前句黑字 >500px
 5. 画面非空（中段平均亮度 > 20）
+6. **互动高亮**（仅互动模式出现）：每卡 1 个焦点句中点帧 —— 框内差 < 8、框外亮度比 < 0.80、框缘金线 > 300px
 - 另做**识图目检**（抽帧拼总览图）：已知会误报「卡片被裁/跨中线」（卡片精确坐标 + 像素对原图比对 = 没裁，以坐标为准）。
 
 ### 实测（AI极简经济学 5 张卡，两套布局各跑一遍）
 - 布局一 成片 180.9s / 7.4MB，8 项核验 ALL_OK；布局二 6.6MB，ALL_OK。
 - 全片合成约 1.5~3 分钟（libx264 medium 1920×1080 30fps）。
+
+## 模块 E-i · 互动模式（布局二逐句点亮，`--focus`）
+
+字幕讲到哪，右半卡片上对应的模块框就亮起来（金色圆角描边 + 柔光），其余模块压暗降饱和——「字幕↔卡片」联动。只对布局二生效。
+
+- **开关**：`build_video.py … --focus auto|off`（默认 `auto`：`<parent>/_work/<系列>/regions.json` 存在就自动开）；`--regions <路径>` 可指定。没有 regions.json → 行为与旧版逐字节等效（逐张静帧）。
+- **三步准备**：
+  1. `python scripts/build_regions.py <cards-XXX>`：playwright 打开 `cards-XXX/card*.html`，把模块元素（`.chip / .metric / .panel / .final`）的包围盒导成**归一化 0~1 坐标**（相对 `.poster`，与 PNG 分辨率无关）→ `_work/<系列>/regions.json`（打印编号 ↔ 标签，写 map 时对照用）。
+  2. 写 `_work/<系列>/focus_map.json`：`{"02": [null, null, 0, 4, 1, …]}`，每张卡一个数组，**按句序给模块序号**（`null` = 该句整卡无焦点 = 基础静帧）。重跑 build_regions 会把 map 并进 regions.json。
+  3. 跑 `build_video.py <项目> --layout 2`（auto 已开，不用加参数）。
+- **时间轴**：第 i 句的焦点帧从 `timed[i].t0` 显示到下一句 `t0`（首帧从 0 开始、末帧到段尾）→ 与 ASS 窗口事件**同一时点切换**，字幕与卡片严格同步。
+- **渲染**：基础静帧 `layout.render_leftright(card, None)` → `L.region_to_frame(card_box, box_norm)` 归一化框换画面坐标（外扩 `FOCUS_PAD=10`）→ `L.apply_focus(canvas, card_box, focus_box)`：框外 `FOCUS_DIM=0.62` 亮度 × `FOCUS_DESAT=0.55` 饱和度（12px 羽化过渡），焦点框 4px 金色圆角线 `#e8c56a` + 16px 柔光。
+- **分段**：`build_segment_seq()` —— concat demuxer 串焦点帧（每张 `duration` = 下一张 start − 本张 start，末帧重复一次），`-vf "fps=30,ass=…"` 烧字幕；段长（末词 + 0.5s 缓冲）/E4/E5 不变。
+- **帧成本**：同模块复用同一帧（`work/frames/<编号>_f<模块>.png`）→ 一段 9~11 句只多 4~7 张图。
+- **E6 新增核验**（仅在互动模式启用时出现）：每卡抽 1 个焦点句中点帧——框内（内缩 14px）与基础静帧差 < 8、框外亮度比 < 0.80（实测 0.59）、框缘金线像素 > 300（实测 1800~4500）。
+- **易错点**：
+  - map 数组长度 = 该卡句数（`split_sentences` 口径，按 。！？ 切）；多出的忽略、缺的按 null。
+  - 模块序号按 DOM 顺序（`.chip/.metric/.panel/.final` 选择器顺序）——先跑 build_regions 看打印的编号再写 map。
+  - 一个模块可被多句共用；一句只给一个模块。
+  - 封面/过渡句别硬给焦点（写 null，整卡不变），让眼睛有落点。
+  - 焦点框是「海报坐标系归一化」值，换算必须用 `diag["card_box"]`，不是整幅画面坐标。
 
 ## 脚本清单（`scripts/`）
 
@@ -191,6 +214,7 @@ description: 把「知识卡片-XXX」文件夹里的卡片图片逐张配语音
 | `layout.py` | **唯一版式来源**（两套布局参数 + 渲染函数 + 换行/缩字号），样张与成片同源 |
 | `make_samples.py` | 出 3 张样张 + 总览图，程序化核验清单，打印 OK/FAIL 与 `ALL_OK` |
 | `build_video.py` | 模块 E 全流程：静帧→ASS→分段→concat→响度→核验（ALL_OK） |
+| `build_regions.py` | 互动模式：用 playwright 导出卡片 HTML 模块包围盒 → `regions.json`（并 focus_map 句→模块映射） |
 | `update_index.py` | 模块 F：扫描项目文件夹生成/同步 `目录索引.md`（成片/配音/文案/样张/素材/时间轴） |
 
 ## 模块 F · 交付与目录索引
