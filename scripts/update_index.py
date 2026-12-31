@@ -84,7 +84,7 @@ def main():
     samples = sorted(f for f in os.listdir(sample_dir) if f.endswith(".png")) if os.path.isdir(sample_dir) else []
 
     # 声线（从 tts json 读；找不到用默认）
-    voice, rate = "zh-CN-YunyangNeural", "+4%"
+    voice, rate = "zh-CN-YunyangNeural", "-2%"
     tts_dirs = [os.path.join(os.path.dirname(proj), "_work", os.path.basename(proj), "tts"),
                 os.path.join(proj, "_work", "tts")]
     for d in tts_dirs:
