@@ -2,7 +2,7 @@
 """配音文案自检：字数、句数、最长句（>26 字警告）、预估时长。
 
 用法：
-    python scripts/check_copy.py <文案目录或单个txt文件> [--max-sent 26] [--min 140] [--max 220] [--rate 4.4]
+    python scripts/check_copy.py <文案目录或单个txt文件> [--max-sent 26] [--min 140] [--max 220] [--rate 3.8]
 
 输出每份文案的一行摘要 + 问题清单；全部合格时结尾打印 ALL_OK。
 """
@@ -57,7 +57,7 @@ def main():
     ap.add_argument("--max-sent", type=int, default=26)
     ap.add_argument("--min", dest="lo", type=int, default=140)
     ap.add_argument("--max", dest="hi", type=int, default=220)
-    ap.add_argument("--rate", type=float, default=4.4, help="去标点字数/秒（云扬 +4% 实测 4.0~4.5，均值 4.4）")
+    ap.add_argument("--rate", type=float, default=3.8, help="去标点字数/秒（V2 韵律：云扬 −2% + 按句停顿，实测 3.7~4.0，均值 3.8）")
     a = ap.parse_args()
 
     p = a.path
