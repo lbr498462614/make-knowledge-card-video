@@ -348,7 +348,7 @@ def main():
     ap.add_argument("--font", default="")
     ap.add_argument("--no-norm", action="store_true")
     ap.add_argument("--focus", choices=["auto", "off"], default="auto",
-                    help="互动模式（布局二逐句点亮）：auto=有 regions.json 就开，off=关")
+                    help="互动模式（逐句点亮，两套布局通用）：auto=有 regions.json 就开，off=关")
     ap.add_argument("--regions", default="", help="regions.json 路径（默认搜 _work/<系列>/regions.json）")
     a = ap.parse_args()
 
@@ -377,9 +377,9 @@ def main():
         regions_path = next((c for c in cands if c and os.path.exists(c)), "")
         if regions_path:
             regions = json.load(open(regions_path, encoding="utf-8"))
-    focus_on = bool(regions) and a.layout == 2
+    focus_on = bool(regions) and a.layout in (1, 2)
     if regions_path:
-        print(f"互动模式：{os.path.basename(regions_path)}（{'开' if focus_on else '布局一不用，关'}）")
+        print(f"互动模式：{os.path.basename(regions_path)}（{'开' if focus_on else '关'}）")
     fonts_dir = os.path.join(work, "fonts")
     os.makedirs(fonts_dir, exist_ok=True)
     fname = os.path.basename(font_path)
@@ -427,7 +427,7 @@ def main():
         ass_path = os.path.join(work, "ass", f"{key}.ass")
         open(ass_path, "w", encoding="utf-8").write(ass_txt)
 
-        # E1b 互动模式：逐句焦点帧（布局二 + regions.json：句序 → 模块序号 → 金线高亮帧）
+        # E1b 互动模式：逐句焦点帧（两套布局通用 + regions.json：句序 → 模块序号 → 金线高亮帧）
         frame_seq, focus_check = None, None
         if focus_on and key in regions and regions[key].get("regions"):
             rgs = regions[key]["regions"]
